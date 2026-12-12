@@ -1,0 +1,358 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Voice Player</title>
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@400;600;800&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#ecebf6;--ink:#17162b;--mute:#6b6a85;--card:#fff;--acc:#3438f0;--ok:#0f9f7b;--err:#d6334a;font-family:'Bricolage Grotesque',system-ui,sans-serif}
+@media(prefers-color-scheme:dark){:root{--bg:#14132a;--ink:#eceaff;--mute:#9b99bd;--card:#1e1d3a;--acc:#8084ff}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);min-height:100vh}
+main{max-width:480px;margin:0 auto;padding:20px 18px 40px;display:grid;gap:18px}
+h1{font-size:28px;font-weight:800;margin:0;letter-spacing:-.02em}
+.card{background:var(--card);border-radius:18px;padding:16px}
+input[type=text]{width:100%;padding:12px;border:1.5px solid var(--mute);border-radius:10px;background:transparent;color:inherit;font:inherit}
+button{font:inherit;cursor:pointer}
+.btn:disabled{opacity:.45;cursor:not-allowed}.btn{background:var(--acc);color:#fff;border:0;border-radius:10px;padding:12px 18px;font-weight:600}
+code{font-size:13px;word-break:break-all}.mute{color:var(--mute);font-size:14px}
+.np{display:flex;gap:14px;align-items:center}
+#art{width:84px;height:84px;border-radius:12px;background:var(--bg);object-fit:cover}
+#title{font-weight:800;font-size:20px;line-height:1.15}
+.bar{height:5px;background:var(--bg);border-radius:3px;margin-top:14px;overflow:hidden}#fill{height:100%;width:0;background:var(--acc)}
+.trace{display:flex;flex-wrap:wrap;gap:6px;padding:0;margin:0;list-style:none}
+.chip{font-size:13px;padding:5px 10px;border-radius:99px;background:var(--card);color:var(--mute);border:1.5px solid transparent;transition:.2s}
+.chip.on{border-color:var(--acc);color:var(--acc);font-weight:600}.chip.done{background:var(--ok);color:#fff}.chip.err{background:var(--err);color:#fff}
+#heard{min-height:24px;font-size:18px;margin:0}#say{min-height:44px;margin:0;font-weight:600}#say.err{color:var(--err)}
+.row{display:flex;align-items:center;gap:16px}
+#mic{width:84px;height:84px;border-radius:50%;border:0;background:var(--acc);color:#fff;font-weight:800;font-size:15px;flex:none}
+#mic.live{animation:p 1.6s infinite}@keyframes p{0%{box-shadow:0 0 0 0 color-mix(in srgb,var(--acc) 50%,transparent)}100%{box-shadow:0 0 0 22px transparent}}
+@media(prefers-reduced-motion:reduce){#mic.live{animation:none;outline:4px solid var(--ok)}}
+button:focus-visible,input:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+label{font-size:14px;display:flex;gap:6px;align-items:center}ul{margin:6px 0 0;padding-left:18px;font-size:14px;line-height:1.7}
+[hidden]{display:none!important}
+</style></head><body><main>
+<h1>Voice Player</h1>
+
+<section id="setup" class="card" style="display:grid;gap:12px" hidden>
+<p style="margin:0">Connect Spotify to control it by voice. You need Premium.</p>
+<input type="text" id="cid" placeholder="Spotify Client ID" autocomplete="off">
+<p class="mute" style="margin:0">Add this Redirect URI in your Spotify Developer Dashboard:<br><code id="ruri"></code></p>
+<p class="mute" id="fwarn" hidden style="margin:0;color:var(--err)">Spotify won’t accept this address. Open this page from an https:// link (for example GitHub Pages), or from http://127.0.0.1 on a computer. File and plain http addresses are blocked for your safety.</p>
+<button class="btn" id="connect">Connect Spotify</button>
+</section>
+
+<section id="app" hidden style="display:grid;gap:18px">
+<div class="card"><div class="np"><img id="art" alt=""><div><div id="title">Nothing playing</div><div class="mute" id="artist">Say “Hey player, play …”</div></div></div>
+<div class="bar"><div id="fill"></div></div></div>
+
+<ul class="trace" id="trace" aria-label="Agent pipeline"></ul>
+<p id="heard" aria-live="polite"></p><p id="say" aria-live="polite"></p>
+
+<div class="row"><button id="mic">Start listening</button>
+<div><label><input type="checkbox" id="wake" checked> Require “Hey player”</label>
+<label><input type="checkbox" id="voice" checked> Speak replies</label>
+<span class="mute" id="memn"></span></div></div>
+
+<input type="text" id="typed" placeholder="Or type a command and press Enter" autocomplete="off">
+<div id="list" class="card" hidden></div>
+<div class="card"><b>Try saying</b><ul>
+<li>Play Blinding Lights by The Weeknd</li><li>Pause, then play my gym playlist</li>
+<li>Skip, then like this</li><li>Volume 40 · shuffle on · repeat track</li>
+<li>Add Levitating to the queue</li><li>Forward 30 seconds · what’s playing</li>
+<li>“No, the other one” fixes a wrong pick</li><li>Say “help” for the full list</li></ul></div>
+</section></main>
+
+<script>
+const $=s=>document.querySelector(s),sleep=ms=>new Promise(r=>setTimeout(r,ms));
+const store={get:(k,d)=>{try{return JSON.parse(localStorage.getItem(k))??d}catch{return d}},set:(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v))}catch{}}};
+const fail=m=>Object.assign(new Error(m),{fatal:true});
+const SECURE=location.protocol==='https:'||['127.0.0.1','[::1]'].includes(location.hostname);
+const SCOPES='streaming user-read-email user-read-private user-read-playback-state user-modify-playback-state user-library-read user-library-modify playlist-read-private playlist-read-collaborative playlist-modify-public playlist-modify-private user-follow-read user-follow-modify user-read-recently-played user-top-read';
+
+/* ---------- Trace (shows which agent is working) ---------- */
+const CH=['Listen','Interpret','Plan','Resolve','Execute','Verify','Reply'];
+$('#trace').innerHTML=CH.map(n=>`<li class="chip" data-n="${n}">${n}</li>`).join('');
+const resetTrace=()=>document.querySelectorAll('.chip').forEach(c=>c.className='chip');
+function mark(n,st='on'){document.querySelectorAll('.chip').forEach(c=>{if(c.dataset.n===n)c.className='chip '+st;else if(st==='on'&&c.classList.contains('on'))c.className='chip done'})}
+
+/* ---------- Agent 1: Auth (OAuth PKCE, silent refresh) ---------- */
+const b64=b=>btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
+const Auth={
+ uri:location.origin+location.pathname,
+ async start(){const id=$('#cid').value.trim();if(!id)return say('Enter your Spotify Client ID first.',true);
+  store.set('cid',id);store.set('scv',SCOPES);const v=b64(crypto.getRandomValues(new Uint8Array(48)));store.set('ver',v);
+  const ch=b64(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(v)));
+  location.href='https://accounts.spotify.com/authorize?'+new URLSearchParams({client_id:id,response_type:'code',redirect_uri:this.uri,scope:SCOPES,code_challenge_method:'S256',code_challenge:ch})},
+ async grab(body){const r=await fetch('https://accounts.spotify.com/api/token',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({client_id:store.get('cid'),...body})});
+  const j=await r.json();if(!r.ok)throw fail('Spotify login failed. Connect again.');
+  store.set('tok',{access:j.access_token,refresh:j.refresh_token||store.get('tok')?.refresh,exp:Date.now()+j.expires_in*1000})},
+ exchange(code){return this.grab({grant_type:'authorization_code',code,redirect_uri:this.uri,code_verifier:store.get('ver')})},
+ expire(){const t=store.get('tok');if(t){t.exp=0;store.set('tok',t)}},
+ async token(){let t=store.get('tok');if(!t)throw fail('Not connected.');
+  if(Date.now()>t.exp-30000){try{await this.grab({grant_type:'refresh_token',refresh_token:t.refresh})}catch(e){localStorage.removeItem('tok');location.reload();throw e}t=store.get('tok')}
+  return t.access}};
+
+/* ---------- Spotify API wrapper: handles 401, 429, no active device ---------- */
+async function api(path,opt={},n=0){
+ const r=await fetch('https://api.spotify.com/v1'+path,{...opt,headers:{Authorization:'Bearer '+await Auth.token(),'Content-Type':'application/json'}});
+ if(r.status===401&&n<2){Auth.expire();return api(path,opt,n+1)}
+ if(r.status===429&&n<3){await sleep((+r.headers.get('Retry-After')||1)*1000);return api(path,opt,n+1)}
+ if(r.status===404&&n<2&&path.startsWith('/me/player/')){await Player.transfer();return api(path,opt,n+1)}
+ if(r.status===403)throw fail('Spotify refused that. You need Premium, and you may need to reconnect after an update.');
+ if(!r.ok)throw new Error(r.status);
+ return r.status===204?null:r.json().catch(()=>null)}
+
+/* ---------- Player (Spotify Web Playback SDK) ---------- */
+const Player={p:null,dev:null,at:0,
+ init(){window.onSpotifyWebPlaybackSDKReady=()=>{
+   this.p=new Spotify.Player({name:'Voice Player',getOAuthToken:cb=>Auth.token().then(cb),volume:.6});
+   this.p.addListener('ready',({device_id})=>{this.dev=device_id;this.transfer();say('Ready. Tap Start listening.')});
+   this.p.addListener('player_state_changed',s=>{this.at=Date.now();this.s=s;render(s)});
+   ['authentication_error','account_error','initialization_error'].forEach(e=>this.p.addListener(e,({message})=>say('Spotify: '+message,true)));
+   this.p.connect()};
+  const s=document.createElement('script');s.src='https://sdk.scdn.co/spotify-player.js';document.head.append(s)},
+ transfer(){return api('/me/player',{method:'PUT',body:JSON.stringify({device_ids:[this.dev],play:false})}).catch(()=>{})}};
+function render(s){if(!s)return;const t=s.track_window.current_track;$('#title').textContent=t.name;
+ $('#artist').textContent=t.artists.map(a=>a.name).join(', ')+(s.paused?' · paused':'');$('#art').src=t.album.images[0]?.url||''}
+setInterval(()=>{const s=Player.s;if(!s)return;const p=s.position+(s.paused?0:Date.now()-Player.at);$('#fill').style.width=Math.min(100,p/s.duration*100)+'%'},500);
+const until=async(fn,n=8)=>{for(let i=0;i<n;i++){const s=await Player.p.getCurrentState();if(s&&fn(s))return true;await sleep(400)}return false};
+
+/* ---------- Agent 9: Learner (memory + corrections) ---------- */
+const Learner={mem:store.get('mem',{alias:{},log:[]}),pending:null,lastPlay:null,
+ save(){store.set('mem',this.mem);$('#memn').textContent=Object.keys(this.mem.alias).length+' learned picks'},
+ learn(k,p){this.mem.alias[k]={pick:p,score:1};this.save()},
+ miss(){const l=this.lastPlay;if(l&&this.mem.alias[l.key]){this.mem.alias[l.key].score=0;this.save()}},
+ note(e){this.mem.log=[...this.mem.log,{...e,t:Date.now()}].slice(-200);this.save()}};
+
+/* ---------- Agent 3: Interpreter (rule-based; swap in an LLM here) ---------- */
+function interpret(raw){const t=raw.toLowerCase().trim().replace(/[.!?]+$/,'');
+ return t.split(/\s*(?:,?\s*and then|,\s*then|\bthen\b)\s*/).filter(Boolean).map(parse)}
+function parse(t){let m;
+ if(/^(help|what can (you|i) (do|say))/.test(t))return{a:'help'};
+ if(/lyrics|crossfade|equali[sz]er|\bjam\b|\bblend\b|\bdj\b|canvas/.test(t))return{a:'nosupport'};
+ if(/^(download|make (it |this )?(available )?offline|save (it |this )?offline)/.test(t))return{a:'download'};
+ if(/^open (this )?(in )?spotify/.test(t))return{a:'open'};
+ if(m=t.match(/^(?:stop|pause|sleep)(?: (?:the )?music)? (?:in|after) (\d+) (minute|hour)s?$/))return{a:'sleep',ms:+m[1]*(m[2]==='hour'?3600:60)*1000};
+ if(/^(cancel|stop|clear) (the )?sleep timer/.test(t))return{a:'sleep',ms:0};
+ if(/^unmute/.test(t))return{a:'unmute'};
+ if(/^(max|full|maximum) volume/.test(t))return{a:'vol',n:100};
+ if(/^half volume/.test(t))return{a:'vol',n:50};
+ if((m=t.match(/^(?:turn |set )?shuffle(?: (on|off))?$/))||(m=t.match(/^turn (on|off) shuffle$/)))return{a:'shuffle',on:m[1]?m[1]==='on':!Player.s?.shuffle};
+ if(/^(turn off|stop) repeat(ing)?$/.test(t))return{a:'repeat',m:'off'};
+ if(m=t.match(/^repeat (?:this )?(track|song|one|all|off)$/))return{a:'repeat',m:{all:'context',off:'off'}[m[1]]||'track'};
+ if((m=t.match(/^(?:go to|seek to|jump to) (?:(\d+) minutes?)?(?: and )?(?:(\d+) seconds?)?$/))&&(m[1]||m[2]))return{a:'seek',abs:((+m[1]||0)*60+(+m[2]||0))*1000};
+ if(/^(unlike|unsave|dislike)( this| it)?( song| track)?$|^remove (this|it)( song| track)? from (my )?(liked songs|library|favou?rites)$/.test(t))return{a:'unlike'};
+ if(m=t.match(/^(?:like|save|follow|add) (?:this |the current )?(playlist|album|artist)(?: to (?:my )?(?:library|favou?rites))?$/))return{a:'saveCtx',kind:m[1]};
+ if(m=t.match(/^(?:unlike|unsave|unfollow|remove) (?:this |the current )?(playlist|album|artist)(?: from (?:my )?library)?$/))return{a:'unsaveCtx',kind:m[1]};
+ if(m=t.match(/^(un)?follow (.+)$/))return{a:'follow',q:m[2],un:!!m[1]};
+ if(m=t.match(/^(?:create|make|start) (?:a |me a )?(?:new )?playlist(?: (?:called|named))? (.+)$/))return{a:'mkpl',name:m[1]};
+ if(m=t.match(/^rename (?:my )?(.+?)(?: playlist)? to (.+)$/))return{a:'rnpl',pl:m[1],name:m[2]};
+ if(m=t.match(/^(?:delete|remove) (?:my )?(.+?) playlist$/))return{a:'delpl',pl:m[1]};
+ if(m=t.match(/^remove (.+?) from (?:my |the )?(.+?)(?: playlist)?$/))return{a:'rmpl',q:m[1],pl:m[2]};
+ if((m=t.match(/^add (.+?) to (?:my |the )?(.+?)(?: playlist)?$/))&&m[2]!=='queue')return{a:'addpl',q:m[1],pl:m[2]};
+ if(/^play (?:my )?(?:liked|saved) songs$|^play my (?:library|favou?rites)$/.test(t))return{a:'playLiked'};
+ if(/^play (?:my )?top (?:tracks|songs)$/.test(t))return{a:'top',kind:'tracks',play:true};
+ if(m=t.match(/^(?:show |list )?(?:my )?top (artists|tracks|songs)$/))return{a:'top',kind:m[1]==='artists'?'artists':'tracks'};
+ if(/^(?:show |list )?(?:my )?recent(?:ly played)?(?: songs| tracks)?$|^what did i (?:play|listen to) recently$/.test(t))return{a:'recent'};
+ if(/^(?:show |list |what are )?(?:my )?playlists$/.test(t))return{a:'lists'};
+ if(/^(?:show |list |what are )?(?:my )?devices$/.test(t))return{a:'devs'};
+ if(/^(?:show |list )?(?:my )?(?:followed|following) artists$|^who do i follow$/.test(t))return{a:'following'};
+ if(/^(?:what'?s (?:next|in the queue)|show (?:the |my )?queue|what is next)$/.test(t))return{a:'showq'};
+ if(m=t.match(/^(?:search|find|look up|look for) (.+)$/))return{a:'search',q:m[1]};
+ if(m=t.match(/^(?:play (?:it )?on|switch to|transfer (?:playback )?to|move (?:it )?to) (?:my |the )?(.+)$/))return{a:'dev',q:m[1]};
+ if(/^(?:who (?:sings|is singing|is this by|made this)|what artist)/.test(t))return{a:'info',k:'artist'};
+ if(/^what album/.test(t))return{a:'info',k:'album'};
+ if(/^(?:how long is (?:this|the) (?:song|track)|how much time is left|how long is left)/.test(t))return{a:'info',k:'time'};
+ if(m=t.match(/^play (?:the )?album (.+?)(?: by (.+))?$/))return{a:'play',kind:'album',q:m[1],artist:m[2]};
+ if(m=t.match(/^play (?:the )?(?:artist|band|singer) (.+)$/))return{a:'play',kind:'artist',q:m[1]};
+ if(m=t.match(/^play (?:some )?(?:songs|music|tracks) (?:by|from) (.+)$/))return{a:'play',kind:'artist',q:m[1]};
+ if(m=t.match(/^play (?:the )?(?:podcast|show) (.+)$/))return{a:'play',kind:'show',q:m[1]};
+ if(m=t.match(/^play (?:the )?playlist (.+)$/))return{a:'play',kind:'playlist',q:m[1]};
+ if(/^(pause|stop)( the)?( music| playback)?$/.test(t))return{a:'pause'};
+ if(/^(resume|continue|unpause|play)( the)?( music)?$/.test(t))return{a:'resume'};
+ if(/^(next|skip)( this)?( song| track)?$/.test(t))return{a:'next'};
+ if(/^(previous|go back|back|last)( song| track)?$/.test(t))return{a:'prev'};
+ if(/^(restart|start over)/.test(t))return{a:'seek',abs:0};
+ if(m=t.match(/^(?:set )?volume (?:to )?(\d{1,3})/))return{a:'vol',n:Math.min(100,+m[1])};
+ if(/^(volume up|louder|turn it up)/.test(t))return{a:'vol',d:15};
+ if(/^(volume down|quieter|turn it down)/.test(t))return{a:'vol',d:-15};
+ if(/^mute/.test(t))return{a:'vol',n:0};
+ if(m=t.match(/^shuffle (on|off)/))return{a:'shuffle',on:m[1]==='on'};
+ if(m=t.match(/^repeat (track|song|one|all|off)/))return{a:'repeat',m:{all:'context',off:'off'}[m[1]]||'track'};
+ if(m=t.match(/^(forward|skip ahead|rewind|back) (?:by )?(\d+) seconds?/))return{a:'seek',d:(/^(forward|skip)/.test(m[1])?1:-1)*+m[2]};
+ if(/^(like|save|favou?rite)( this| it)?( song| track)?$/.test(t))return{a:'like'};
+ if(/what'?s playing|what song|what is this/.test(t))return{a:'now'};
+ if(/^(no|nope|wrong)\b.*(other|different|another)/.test(t))return{a:'correct'};
+ if(m=t.match(/^(?:add|queue) (.+?)(?: to (?:the |my )?queue)?$/))return{a:'queue',q:m[1]};
+ if(m=t.match(/^play (?:my |the )?(.+?) playlist$/))return{a:'play',kind:'playlist',q:m[1]};
+ if(m=t.match(/^play (.+) by (.+)$/))return{a:'play',q:m[1],artist:m[2]};
+ if(m=t.match(/^play (.+)$/))return{a:'play',q:m[1]};
+ return{a:'unknown',raw:t}}
+const choice=t=>/\b(first|1st)\b/.test(t)?0:/\b(second|2nd|other)\b/.test(t)?1:/\b(third|3rd)\b/.test(t)?2:/\b(fourth|4th)\b/.test(t)?3:/\b(fifth|5th)\b/.test(t)?4:/\bone\b/.test(t)?0:null;
+
+/* ---------- Agent 5: Resolver (search + fuzzy match + memory) ---------- */
+const norm=x=>(x||'').toLowerCase().replace(/\(.*?\)|\s-\s.*$/g,'').replace(/[^a-z0-9 ]/g,'').trim();
+function sim(a,b){a=norm(a);b=norm(b);if(a===b)return 1;if(!a||!b)return 0;if(a.includes(b)||b.includes(a))return .8;
+ const A=new Set(a.split(' ')),B=new Set(b.split(' '));let i=0;A.forEach(w=>B.has(w)&&i++);return i/Math.max(A.size,B.size)}
+async function resolve(s,key){
+ if(s.pick)return{pick:s.pick,cands:[s.pick]};
+ const mem=Learner.mem.alias[key];if(mem&&mem.score>0)return{pick:mem.pick,cands:[mem.pick]};
+ let c=[];
+ if(s.kind==='playlist'){const j=await api('/me/playlists?limit=50');
+  c=(j?.items||[]).filter(Boolean).map(p=>({uri:p.uri,name:p.name,by:'',kind:'playlist',sc:sim(p.name,s.q)})).filter(x=>x.sc>=.5)}
+ if(!c.length){const types=s.kind?[s.kind]:s.artist?['track']:['track','artist'];
+  const q=s.artist?`${s.kind==='album'?'album':'track'}:${s.q} artist:${s.artist}`:s.q;
+  const j=await api('/search?'+new URLSearchParams({q,type:types.join(','),limit:5}));
+  for(const ty of types)(j?.[ty+'s']?.items||[]).filter(Boolean).forEach((t,i)=>c.push({uri:t.uri,name:t.name,kind:ty,
+   by:(t.artists||[]).map(a=>a.name).join(', ')||t.owner?.display_name||'',
+   sc:sim(t.name,s.q)*.7+(s.artist?sim(t.artists?.[0]?.name,s.artist)*.3:.3)-i*.01}))}
+ c.sort((a,b)=>b.sc-a.sc);if(!c.length)return{};
+ const[a,b]=c;
+ if(b&&a.sc-b.sc<.05&&a.sc<1&&norm(a.name)!==norm(b.name)){Learner.pending={s,key,cands:[a,b]};
+  say(`Did you mean ${lab(a)}, or ${lab(b)}? Say first or second.`);return{ask:true}}
+ return{pick:a,cands:c.slice(0,3)}}
+
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const web=u=>{const p=(u||'').split(':');return p.length>=3&&p[1]!=='local'?`https://open.spotify.com/${p[1]}/${p[2]}`:null};
+const lab=x=>x.name+(x.by?' by '+x.by:'');
+function showList(title,rows,url){const l=$('#list');l.hidden=false;
+ l.innerHTML=`<b>${esc(title)}</b>`+(rows.length?`<ul>${rows.map(r=>`<li>${esc(r)}</li>`).join('')}</ul>`:'')+(url?`<p><a href="${url}" target="_blank" rel="noopener" style="color:var(--acc);font-weight:600">Open in Spotify</a></p>`:'')}
+const lib=(m,uris)=>api('/me/library?uris='+uris.map(encodeURIComponent).join(','),{method:m});
+let lastPl=null,uid=null,sleepT=null;
+async function myPl(name){uid=uid||(await api('/me')).id;
+ if(/^(it|that|that playlist|the new one|the new playlist)$/.test(name)&&lastPl)return lastPl;
+ const all=((await api('/me/playlists?limit=50'))?.items||[]).filter(Boolean);
+ const b=all.map(p=>({id:p.id,uri:p.uri,name:p.name,ok:p.owner?.id===uid||p.collaborative,sc:sim(p.name,name)})).sort((x,y)=>y.sc-x.sc)[0];
+ if(!b||b.sc<.5)throw fail(`I couldn’t find a playlist called “${name}”.`);return b}
+const own=p=>{if(!p.ok)throw fail(`You can only change playlists you own, and “${p.name}” isn’t one.`);return p};
+async function songFor(s,cur){if(s.pick)return s.pick;
+ if(!s.q||/^(this|it|that|this song|this track|the current song|current song)$/.test(s.q)){if(!cur)throw fail('Nothing is playing yet.');return{uri:cur.uri,name:cur.name}}
+ const r=await resolve({...s,kind:'track'},'track:'+s.q+'|');if(r.ask)return null;if(!r.pick)throw fail(`I couldn’t find “${s.q}”.`);return r.pick}
+const cap=x=>x.replace(/\b\w/g,c=>c.toUpperCase());
+
+/* ---------- Agents 6+7: Executor and Verifier ---------- */
+async function playPick(pick,key,cands){
+ mark('Execute');
+ await api('/me/player/play?device_id='+Player.dev,{method:'PUT',body:JSON.stringify(pick.kind==='track'?{uris:[pick.uri]}:{context_uri:pick.uri})});
+ mark('Verify');
+ const ok=await until(s=>!s.paused&&(pick.kind!=='track'||s.track_window.current_track.uri===pick.uri||sim(s.track_window.current_track.name,pick.name)>.9));
+ if(ok){Learner.lastPlay={key,pick,cands,t:Date.now()};Learner.learn(key,pick);say(`Playing ${pick.name}${pick.by?' by '+pick.by:''}.`)}
+ return ok}
+async function exec(s,i){
+ const p=Player.p,viaApi=i%2===1,d='?device_id='+Player.dev,st=await p.getCurrentState();
+ if(!st&&['pause','next','prev','like','unlike','saveCtx','unsaveCtx','info','now','seek','correct'].includes(s.a))throw fail('Nothing is playing yet. Say play and a song name.');
+ const cur=st?.track_window.current_track;
+ switch(s.a){
+ case'play':{mark('Resolve');const key=s.key||(s.kind||'track')+':'+s.q+'|'+(s.artist||'');
+  const r=await resolve(s,key);if(r.ask)return'ask';if(!r.pick)throw fail(`I couldn’t find “${s.q}”.`);return playPick(r.pick,key,r.cands)}
+ case'queue':{mark('Resolve');const r=await resolve({...s,kind:'track'},'queue:'+s.q);if(r.ask)return'ask';if(!r.pick)throw fail(`I couldn’t find “${s.q}”.`);
+  mark('Execute');await api('/me/player/queue?'+new URLSearchParams({uri:r.pick.uri,device_id:Player.dev}),{method:'POST'});say(`Queued ${r.pick.name}.`);return true}
+ case'pause':mark('Execute');viaApi?await api('/me/player/pause'+d,{method:'PUT'}):await p.pause();mark('Verify');
+  if(!await until(x=>x.paused))return false;say('Paused.');return true;
+ case'resume':mark('Execute');viaApi||!st?await api('/me/player/play'+d,{method:'PUT'}):await p.resume();mark('Verify');
+  if(!await until(x=>!x.paused))return false;say('Resumed.');return true;
+ case'next':case'prev':{if(s.a==='next'&&Learner.lastPlay&&Date.now()-Learner.lastPlay.t<10000)Learner.miss();
+  mark('Execute');const id=cur.id;
+  viaApi?await api('/me/player/'+(s.a==='next'?'next':'previous')+d,{method:'POST'}):await(s.a==='next'?p.nextTrack():p.previousTrack());
+  mark('Verify');if(!await until(x=>x.track_window.current_track.id!==id||s.a==='prev'))return false;say(s.a==='next'?'Skipped.':'Going back.');return true}
+ case'vol':{mark('Execute');const c=await p.getVolume(),v=Math.max(0,Math.min(1,s.n!=null?s.n/100:c+s.d/100));
+  if(v===0)Player.pv=c;await p.setVolume(v);mark('Verify');await sleep(300);if(Math.abs(await p.getVolume()-v)>.06)return false;say(`Volume ${Math.round(v*100)}.`);return true}
+ case'shuffle':mark('Execute');await api(`/me/player/shuffle?state=${s.on}&device_id=${Player.dev}`,{method:'PUT'});mark('Verify');
+  if(!await until(x=>x.shuffle===s.on))return false;say(`Shuffle ${s.on?'on':'off'}.`);return true;
+ case'repeat':{mark('Execute');await api(`/me/player/repeat?state=${s.m}&device_id=${Player.dev}`,{method:'PUT'});mark('Verify');
+  if(!await until(x=>x.repeat_mode===({off:0,context:1,track:2})[s.m]))return false;say(`Repeat ${s.m==='context'?'all':s.m}.`);return true}
+ case'seek':mark('Execute');await p.seek(s.abs!=null?s.abs:Math.max(0,st.position+s.d*1000));say('Done.');return true;
+ case'like':mark('Execute');await lib('PUT',[cur.uri]);say('Saved to Liked Songs.');return true;
+ case'now':say(`${cur.name} by ${cur.artists.map(a=>a.name).join(', ')}.`);return true;
+ case'correct':{const l=Learner.lastPlay;if(!l||!l.cands[1])throw fail('I have no other match to try.');
+  Learner.miss();const alt=l.cands[1];Learner.lastPlay=null;return playPick(alt,l.key,[alt])}
+ case'unlike':mark('Execute');await lib('DELETE',[cur.uri]);say('Removed from Liked Songs.');return true;
+ case'saveCtx':case'unsaveCtx':{mark('Execute');const on=s.a==='saveCtx',ctx=st.context?.uri||'',k=s.kind;
+  if(k==='playlist'&&!ctx.includes(':playlist:'))throw fail('This isn’t playing from a playlist.');
+  await lib(on?'PUT':'DELETE',[k==='artist'?cur.artists[0].uri:k==='album'?cur.album.uri:ctx]);
+  say(on?`Saved this ${k} to your library.`:`Removed this ${k} from your library.`);return true}
+ case'follow':{mark('Resolve');const r=await resolve({...s,kind:'artist'},'artist:'+s.q);if(r.ask)return'ask';if(!r.pick)throw fail(`I couldn’t find “${s.q}”.`);
+  mark('Execute');await lib(s.un?'DELETE':'PUT',[r.pick.uri]);say(`${s.un?'Unfollowed':'Following'} ${r.pick.name}.`);return true}
+ case'mkpl':{mark('Execute');const name=cap(s.name),p=await api('/me/playlists',{method:'POST',body:JSON.stringify({name,public:false})});
+  lastPl={id:p.id,uri:p.uri,name:p.name,ok:true};say(`Created playlist ${name}. Say “add this to it” to fill it.`);return true}
+ case'addpl':{mark('Resolve');const pl=own(await myPl(s.pl)),song=await songFor(s,cur);if(!song)return'ask';
+  mark('Execute');await api(`/playlists/${pl.id}/items`,{method:'POST',body:JSON.stringify({uris:[song.uri]})});lastPl=pl;say(`Added ${song.name} to ${pl.name}.`);return true}
+ case'rmpl':{mark('Resolve');const pl=own(await myPl(s.pl)),song=await songFor(s,cur);if(!song)return'ask';
+  mark('Execute');await api(`/playlists/${pl.id}/items`,{method:'DELETE',body:JSON.stringify({items:[{uri:song.uri}]})});say(`Removed ${song.name} from ${pl.name}.`);return true}
+ case'rnpl':{const pl=own(await myPl(s.pl));mark('Execute');const name=cap(s.name);await api('/playlists/'+pl.id,{method:'PUT',body:JSON.stringify({name})});say(`Renamed it to ${name}.`);return true}
+ case'delpl':{const pl=await myPl(s.pl);if(!s.ok){Learner.pending={c:1,s};say(`Delete “${pl.name}” from your library? Say yes to confirm.`);return'ask'}
+  mark('Execute');await lib('DELETE',[pl.uri]);say(`Deleted ${pl.name}.`);return true}
+ case'playLiked':{mark('Execute');const u=((await api('/me/tracks?limit=50'))?.items||[]).map(x=>x.track?.uri).filter(Boolean);
+  if(!u.length)throw fail('Your Liked Songs are empty.');await api('/me/player/play'+d,{method:'PUT',body:JSON.stringify({uris:u})});mark('Verify');
+  if(!await until(x=>!x.paused))return false;say('Playing your most recent Liked Songs.');return true}
+ case'top':case'recent':{mark('Execute');const j=await api(s.a==='top'?`/me/top/${s.kind}?limit=10`:'/me/player/recently-played?limit=10'),it=(j?.items||[]).map(x=>x.track||x);
+  if(s.play){if(!it.length)throw fail('Nothing to play yet.');await api('/me/player/play'+d,{method:'PUT',body:JSON.stringify({uris:it.map(x=>x.uri)})});say('Playing your top tracks.');return true}
+  showList(s.a==='top'?`Your top ${s.kind}`:'Recently played',it.map(x=>x.name+(x.artists?' by '+x.artists.map(a=>a.name).join(', '):'')));say(it.length?'Here you go.':'Nothing here yet.');return true}
+ case'lists':{mark('Execute');const l=((await api('/me/playlists?limit=50'))?.items||[]).filter(Boolean);showList('Your playlists',l.map(x=>x.name));say(`You have ${l.length} playlists.`);return true}
+ case'following':{const l=(await api('/me/following?type=artist&limit=20'))?.artists?.items||[];showList('Artists you follow',l.map(x=>x.name));say(`You follow ${l.length} artists.`);return true}
+ case'showq':{const q=(await api('/me/player/queue'))?.queue||[];showList('Up next',q.slice(0,10).map(x=>x.name));say(q.length?`Next up: ${q[0].name}.`:'The queue is empty.');return true}
+ case'devs':{const l=(await api('/me/player/devices'))?.devices||[];showList('Your devices',l.map(x=>`${x.name} (${x.type}${x.is_active?', playing':''})`));say(`I found ${l.length} devices.`);return true}
+ case'dev':{mark('Execute');const T={phone:'Smartphone',laptop:'Computer',computer:'Computer',desktop:'Computer',speaker:'Speaker',tv:'TV'},here=/^(this device|here|this browser|the browser|this tab)$/.test(s.q);
+  const l=(await api('/me/player/devices'))?.devices||[];
+  const dv=here?{id:Player.dev,name:'this browser'}:l.map(x=>({...x,sc:Math.max(sim(x.name,s.q),Object.keys(T).some(k=>s.q.includes(k)&&x.type===T[k])?.9:0)})).sort((a,b)=>b.sc-a.sc)[0];
+  if(!dv||(!here&&dv.sc<.5))throw fail(`I couldn’t find a device called “${s.q}”. Open Spotify on it first.`);
+  await api('/me/player',{method:'PUT',body:JSON.stringify({device_ids:[dv.id],play:true})});say(`Playing on ${dv.name}.`);return true}
+ case'search':{mark('Execute');const c=((await api('/search?'+new URLSearchParams({q:s.q,type:'track',limit:5})))?.tracks?.items||[]).map(t=>({uri:t.uri,name:t.name,by:t.artists.map(a=>a.name).join(', '),kind:'track'}));
+  if(!c.length)throw fail(`Nothing found for “${s.q}”.`);Learner.pending={s:{a:'play'},key:'search:'+s.q,cands:c};
+  showList(`Results for “${s.q}”`,c.map(lab));say(`Found ${c.length}. Say first, second, third and so on to play one.`);return'ask'}
+ case'info':say(s.k==='artist'?`${cur.name} is by ${cur.artists.map(a=>a.name).join(', ')}.`:s.k==='album'?`It’s from the album ${cur.album.name}.`:`${Math.floor((st.duration-st.position)/60000)} minutes ${Math.floor(((st.duration-st.position)%60000)/1000)} seconds left.`);return true;
+ case'sleep':clearTimeout(sleepT);if(!s.ms){say('Sleep timer cancelled.');return true}
+  sleepT=setTimeout(()=>{p.pause();say('Sleep timer finished. Music paused.')},s.ms);say(`I’ll pause the music in ${Math.round(s.ms/60000)} minutes.`);return true;
+ case'unmute':await p.setVolume(Player.pv||.5);say('Unmuted.');return true;
+ case'download':case'open':{const ctx=st?.context?.uri||'';showList(cur?cur.name:'Nothing playing',[],web(/:(playlist|album):/.test(ctx)?ctx:cur?.uri));
+  say(s.a==='download'?'Spotify only allows downloads inside its own apps, so I can’t do that by voice. Tap Open in Spotify below, then the download arrow.':'Tap Open in Spotify below.');return true}
+ case'help':showList('What you can say',['Play a song, album, artist, podcast or playlist; play my liked songs','Pause, resume, next, previous, restart, forward 30 seconds, go to 2 minutes','Volume 40, louder, quieter, mute, unmute','Shuffle on or off, repeat track, repeat all, repeat off','Like this, unlike this, save this album, follow this artist','Create playlist road trip; add this to my gym playlist; remove this from it','Rename or delete a playlist; show my playlists','Queue Levitating; what’s next; search for a song','Play on my phone; show devices','Who sings this; what album is this; how long is left','Stop in 30 minutes (sleep timer)','Download this opens it in Spotify, since downloads need the app']);say('Here’s everything I can do.');return true;
+ case'nosupport':say('Spotify doesn’t let other apps control that, so it can’t be done by voice here.',true);return true;
+ default:throw fail(`I didn’t catch a command in “${s.raw}”.`)}}
+
+/* ---------- Agent 4: Orchestrator (plan, retry, timeout) ---------- */
+let busy=false;
+async function step(s){let err;
+ for(let i=0;i<3;i++){
+  try{const r=await Promise.race([exec(s,i),sleep(12000).then(()=>{throw new Error('timed out')})]);
+   if(r==='ask')return'ask';if(r)return true;mark('Verify','err')}
+  catch(e){err=e;mark('Execute','err');if(e.fatal)break;await sleep(500*(i+1))}}
+ say(err?.fatal?err.message:`That didn’t work${err?' ('+err.message+')':''}. Try again.`,true);return false}
+async function run(raw){
+ if(busy)return;busy=true;resetTrace();$('#list').hidden=true;mark('Listen','done');$('#heard').textContent=raw;let ok=false;
+ try{mark('Interpret');let plan;const P=Learner.pending;
+  if(P){Learner.pending=null;const low=raw.toLowerCase();if(P.c)plan=/^(yes|yeah|yep|sure|confirm|do it)/.test(low)?[{...P.s,ok:true}]:(say('Okay, cancelled.'),[]);else{const k=choice(low);if(k!=null&&P.cands[k])plan=[{...P.s,pick:P.cands[k],key:P.key}]}}
+  plan=plan||interpret(raw);mark('Plan');
+  for(const s of plan){const r=await step(s);ok=r===true;if(!ok)break}
+ }finally{busy=false;Learner.note({heard:raw,ok})}}
+
+/* ---------- Agent 8: Responder ---------- */
+let speaking=false;
+function say(t,err){$('#say').textContent=t;$('#say').className=err?'err':'';mark('Reply',err?'err':'done');
+ if($('#voice')?.checked&&'speechSynthesis'in window){speechSynthesis.cancel();const u=new SpeechSynthesisUtterance(t);
+  u.onstart=()=>speaking=true;u.onend=u.onerror=()=>setTimeout(()=>speaking=false,400);speechSynthesis.speak(u)}}
+
+/* ---------- Agent 2: Listener ---------- */
+const Ear={rec:null,on:false,
+ start(){const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
+  if(!SR)return say('Voice input needs Chrome, Edge or Safari. You can type commands instead.',true);
+  const r=this.rec=new SR();r.continuous=true;r.interimResults=true;r.lang='en-US';
+  r.onresult=e=>{for(let i=e.resultIndex;i<e.results.length;i++){const x=e.results[i];if(speaking)continue;$('#heard').textContent=x[0].transcript;if(x.isFinal)this.hear(x[0].transcript,x[0].confidence)}};
+  r.onend=()=>{if(this.on)setTimeout(()=>{try{r.start()}catch{}},250)};
+  r.onerror=e=>{if(e.error==='not-allowed'||e.error==='service-not-allowed'){this.stop();say('Microphone blocked. Allow mic access for this site and try again.',true)}};
+  r.start();this.on=true;$('#mic').textContent='Listening';$('#mic').classList.add('live')},
+ stop(){this.on=false;try{this.rec.stop()}catch{}$('#mic').textContent='Start listening';$('#mic').classList.remove('live')},
+ hear(txt,conf){let t=txt.trim();
+  if($('#wake').checked&&!Learner.pending){const m=t.match(/^(?:hey |ok |okay )?player[, ]*(.*)$/i);if(!m)return;t=m[1]}
+  if(!t)return;
+  if(conf&&conf<.5){return say(`Did you say “${t}”? Say it again.`)}
+  run(t)}};
+
+/* ---------- Boot ---------- */
+$('#mic').onclick=()=>{Player.p?.activateElement();Ear.on?Ear.stop():Ear.start()};
+$('#typed').onkeydown=e=>{if(e.key==='Enter'&&e.target.value.trim()){Player.p?.activateElement();run(e.target.value.trim());e.target.value=''}};
+$('#connect').onclick=()=>Auth.start();
+(async()=>{
+ $('#ruri').textContent=Auth.uri;$('#cid').value=store.get('cid','');$('#fwarn').hidden=SECURE;$('#connect').disabled=!SECURE;
+ const code=new URLSearchParams(location.search).get('code');
+ if(code){try{await Auth.exchange(code)}catch(e){}history.replaceState({},'',location.pathname)}
+ if(store.get('tok')&&store.get('scv')===SCOPES){$('#app').hidden=false;Learner.save();Player.init()}else{$('#setup').hidden=false;if(store.get('tok'))$('#setup p').textContent='New permissions were added (playlists, follows, devices, history). Reconnect Spotify once to use them.'}})();
+</script></body></html>
